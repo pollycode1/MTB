@@ -278,6 +278,24 @@ class Laundry {
     await NotificationService.rescheduleLaundryDay();
   }
 
+  /// แตะขั้นในรายการ = ข้ามไปเริ่มขั้นนั้นเลย (ขั้นก่อนหน้าถือว่าเสร็จ) · [pos] = ลำดับใน laundryRows
+  static Future<void> jumpTo(int pos) => _serial(() async {
+    if (pos < 0 || pos >= laundryRows.length) return;
+    final (r, s) = laundryRows[pos];
+    final def = laundryRounds[r];
+    if (s == def.fill) return _fill(r);
+    // ย้อนเวลาเริ่มขั้นหลังปิดน้ำ ให้ขั้นที่เลือกเริ่มนับตอนนี้เต็มเวลา
+    final k = def.wash.indexOf(s);
+    final before = def.wash.take(k).fold(0, (a, x) => a + x.minutes);
+    round = r;
+    washAt = DateTime.now().subtract(Duration(minutes: before));
+    fillAt = washAt;
+    await _save();
+    await NotificationService.cancelLaundry();
+    await NotificationService.laundryVolume(true);
+    await NotificationService.scheduleLaundryWash(r, laundryWashEnds(r, washAt!), now: DateTime.now());
+  });
+
   static Future<void> reset() => _serial(() async {
     round = 0;
     fillAt = null;

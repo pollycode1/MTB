@@ -162,7 +162,7 @@ class _LaundryScreenState extends State<LaundryScreen> with WidgetsBindingObserv
         const SizedBox(height: 16),
         Text('กดเริ่มเองได้ทุกวัน (ปุ่ม 🧺 มุมบนของหน้าแรก) · ทุก${laundryDayLabel()} มีแจ้งเตือนวันซักผ้าด้วย · แต่ละขั้นครบเวลาจะแจ้งเตือน '
             'ตอนปล่อยน้ำเข้าครบกด "ปิดน้ำแล้ว" ในแจ้งเตือนได้เลย (ถ้ายังไม่กดจะถามซ้ำทุก ${LaundrySettings.nagEvery} นาที) · จบรอบ 1 กด "เริ่มรอบ 2" ในแจ้งเตือนได้ · '
-            'ปรับเวลาทุกขั้นได้ที่ปุ่ม ⚙ มุมขวาบน',
+            'แตะขั้นไหนก็ได้เพื่อข้ามไปเริ่มขั้นนั้น · ปรับเวลาทุกขั้นได้ที่ปุ่ม ⚙ มุมขวาบน',
           style: TextStyle(fontSize: 11.5, height: 1.5, color: kCText.withValues(alpha: .4))),
       ]),
     );
@@ -182,7 +182,10 @@ class _LaundryScreenState extends State<LaundryScreen> with WidgetsBindingObserv
     final done = i < st.pos || fillDone;
     final active = i == st.pos && !fillDone && st.endsAt != null;
     final next = i == st.pos && st.phase == LaundryPhase.betweenRounds;
-    return Container(
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: active ? null : () => _confirmJump(i, s),
+      child: Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       decoration: BoxDecoration(
@@ -199,7 +202,23 @@ class _LaundryScreenState extends State<LaundryScreen> with WidgetsBindingObserv
         Text(active ? _mmss(st.left(now)) : '${s.minutes} นาที',
           style: TextStyle(fontSize: 12.5, fontFamily: active ? kMono : null, color: kCText.withValues(alpha: .5))),
       ]),
-    );
+    ));
+  }
+
+  Future<void> _confirmJump(int i, LaundryStep s) async {
+    final r = laundryRows[i].$1;
+    final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(
+      backgroundColor: kCSurf,
+      title: Text('ข้ามไป "${s.label}"?', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: kCText)),
+      content: Text('${laundryRounds[r].name} · เริ่มนับ ${s.minutes} นาทีตั้งแต่ตอนนี้ ขั้นก่อนหน้าถือว่าเสร็จแล้ว',
+        style: TextStyle(fontSize: 13.5, height: 1.4, color: kCText.withValues(alpha: .75))),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c, false), child: Text('ยกเลิก', style: TextStyle(color: kCText.withValues(alpha: .6)))),
+        FilledButton(onPressed: () => Navigator.pop(c, true), style: FilledButton.styleFrom(backgroundColor: kCGreen),
+          child: const Text('เริ่มขั้นนี้', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700))),
+      ],
+    ));
+    if (ok == true) await Laundry.jumpTo(i);
   }
 }
 
