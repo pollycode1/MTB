@@ -218,7 +218,7 @@ class Laundry {
 
   static Future<void> _schedule(DateTime now) async {
     final st = status(now);
-    if (st.endsAt == null && !st.waiting) return;
+    if (st.phase == LaundryPhase.idle || st.phase == LaundryPhase.done) return;
     final end = at!.add(Duration(minutes: laundryRows[pos].$2.minutes));
     await NotificationService.scheduleLaundryStep(pos, end, now: now);
   }
