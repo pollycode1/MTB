@@ -10,6 +10,11 @@ on:
 permissions:
   contents: write
 
+# push ติดกันหลายครั้ง: ยกเลิกตัวเก่า ให้ตัวล่าสุดอัป release คนเดียว (ไม่ชนกันจนพัง)
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
