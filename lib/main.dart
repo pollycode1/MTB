@@ -51,6 +51,7 @@ void main() {
     await _step('schedule', ScheduleStore.load);
     await _step('holidays', Holidays.load);
     await _step('laundry', Laundry.load);
+    Laundry.startWatch();
     runApp(const MTBApp());
   }, (e, st) => logCrash('zone', e, st));
 }

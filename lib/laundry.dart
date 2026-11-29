@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -178,6 +179,32 @@ class Laundry {
 
   // ทำทีละคำสั่ง: กดเริ่ม/ปิดน้ำ/ยกเลิกซ้อนกัน (เช่นกดในแจ้งเตือนกับในแอพพร้อมกัน) ไม่ให้สถานะกับแจ้งเตือนเพี้ยน
   static Future<void> _serial(Future<void> Function() f) => _queue = _queue.then((_) => f()).catchError((_) {});
+
+  // ── เฝ้าตอนเปิดแอพอยู่: ขั้นที่นับอยู่ครบเวลา → ถ้าแจ้งเตือนที่ตั้งไว้ไม่ขึ้นภายในไม่กี่วินาที แจ้งเองเลย ──
+  static Timer? _watch;
+  static (int, LaundryStep, DateTime)? _counting; // รอบ · ขั้น · ครบเมื่อไร ของขั้นที่กำลังนับ
+
+  static void startWatch() {
+    _watch ??= Timer.periodic(const Duration(seconds: 3), (_) => _check());
+  }
+
+  static void _check() {
+    final now = DateTime.now();
+    final prev = _counting;
+    final st = status(now);
+    final s = st.step;
+    _counting = st.endsAt != null && s != null ? (st.round, s, st.endsAt!) : null;
+    if (prev == null || _counting?.$3 == prev.$3) return;
+    // เพิ่งครบ (ไม่ใช่กดยกเลิก/กดปิดน้ำก่อนเวลา) · รอ 4 วิให้แจ้งเตือนที่ตั้งไว้ขึ้นก่อน
+    final (r, step, end) = prev;
+    if (now.isBefore(end) || now.difference(end) > const Duration(minutes: 1)) return;
+    if (st.phase == LaundryPhase.idle) return;
+    Future.delayed(const Duration(seconds: 4), () {
+      final again = status();
+      if (again.phase != st.phase || again.pos != st.pos) return; // กดไปต่อแล้ว
+      NotificationService.ensureLaundryShown(r, step);
+    });
+  }
 
   static LaundryStatus status([DateTime? now]) => laundryStatus(round, fillAt, washAt, now ?? DateTime.now());
 

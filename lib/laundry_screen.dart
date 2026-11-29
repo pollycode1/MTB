@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'laundry.dart';
 import 'models.dart';
+import 'notification_service.dart';
 
 class LaundryScreen extends StatefulWidget {
   const LaundryScreen({super.key});
@@ -9,22 +10,90 @@ class LaundryScreen extends StatefulWidget {
   State<LaundryScreen> createState() => _LaundryScreenState();
 }
 
-class _LaundryScreenState extends State<LaundryScreen> {
+class _LaundryScreenState extends State<LaundryScreen> with WidgetsBindingObserver {
   Timer? _tick;
+  Map<String, dynamic>? _health; // สิทธิ์ที่ทำให้แจ้งเตือนดัง/เด้ง (เช็กใหม่ทุกครั้งที่กลับเข้าหน้านี้)
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     Laundry.changed.addListener(_refresh);
     Laundry.load();
     _tick = Timer.periodic(const Duration(seconds: 1), (_) => _refresh());
+    _checkHealth();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _tick?.cancel();
     Laundry.changed.removeListener(_refresh);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _checkHealth(); // กลับมาจากหน้าตั้งค่าของระบบ
+  }
+
+  Future<void> _checkHealth() async {
+    final h = await NotificationService.alarmHealth();
+    if (mounted) setState(() => _health = h);
+  }
+
+  // (key, ข้อความ, ปุ่มเปิดหน้าตั้งค่าไหน) ที่ยังไม่ผ่าน
+  static const _checks = [
+    ('notif', 'แอพนี้ถูกปิดการแจ้งเตือนอยู่', 'notif'),
+    ('channel', 'ช่อง "ซักผ้า (เสียงปลุก)" ไม่มีเสียงหรือไม่เด้ง · เปิดเสียง + แบนเนอร์/แจ้งเตือนแบบลอย', 'channel'),
+    ('exact', 'ยังไม่ได้อนุญาต "การปลุกและการช่วยเตือน" แจ้งเตือนอาจช้าหลายนาที', 'exact'),
+    ('fsi', 'ยังไม่ได้อนุญาตแจ้งเตือนแบบเต็มหน้าจอ', 'fsi'),
+    ('battery', 'แอพถูกจำกัดแบตเตอรี่ ระบบอาจเลื่อนแจ้งเตือน · เลือก "ไม่จำกัด"', 'battery'),
+    ('alarmVolume', 'เสียงปลุกของเครื่องปิดอยู่ (0)', 'app'),
+  ];
+
+  Widget _healthCard() {
+    final h = _health;
+    final bad = [for (final c in _checks) if (h != null && h[c.$1] == false) c];
+    return Container(
+      margin: const EdgeInsets.only(top: 16),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+      decoration: BoxDecoration(
+        color: bad.isEmpty ? kCSurf : kCRed.withValues(alpha: .12),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: bad.isEmpty ? kCText.withValues(alpha: .07) : kCRed.withValues(alpha: .5)),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(bad.isEmpty ? '🔔 เสียงแจ้งเตือนซักผ้า' : '⚠️ แจ้งเตือนอาจไม่ดัง — แตะเพื่อแก้',
+          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: kCText)),
+        for (final c in bad)
+          InkWell(
+            onTap: () => NotificationService.openAlarmSetting(c.$3),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(children: [
+                Expanded(child: Text(c.$2, style: TextStyle(fontSize: 12.5, height: 1.4, color: kCText.withValues(alpha: .85)))),
+                const Icon(Icons.chevron_right_rounded, size: 18, color: kCGoldDark),
+              ]),
+            ),
+          ),
+        Wrap(spacing: 4, children: [
+          TextButton.icon(
+            onPressed: () {
+              NotificationService.testLaundryAlarm();
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                content: Text('อีก 5 วินาทีจะดัง · ลองปิดจอรอก็ได้'), duration: Duration(seconds: 3)));
+            },
+            icon: const Icon(Icons.notifications_active_outlined, size: 18, color: kCGoldDark),
+            label: const Text('ทดสอบเสียง (5 วิ)', style: TextStyle(color: kCGoldDark, fontWeight: FontWeight.w600)),
+          ),
+          TextButton(
+            onPressed: () => NotificationService.openAlarmSetting('channel'),
+            child: Text('ตั้งค่าเสียง/เด้ง', style: TextStyle(color: kCText.withValues(alpha: .6))),
+          ),
+        ]),
+      ]),
+    );
   }
 
   void _refresh() { if (mounted) setState(() {}); }
@@ -40,7 +109,7 @@ class _LaundryScreenState extends State<LaundryScreen> {
     final round2 = st.round == 1;
     final (headline, sub) = switch (st.phase) {
       LaundryPhase.idle => (isSat ? 'วันนี้วันซักผ้า 🧺' : 'ซักผ้า', 'เริ่มได้ทุกวัน กดตอนเปิดน้ำเข้าเครื่อง'),
-      LaundryPhase.waitWaterOff => ('ปิดน้ำหรือยัง?', 'ครบ 5 นาทีแล้ว ปิดน้ำแล้วกดปุ่มด้านล่าง'),
+      LaundryPhase.waitWaterOff => ('ปิดน้ำหรือยัง?', 'ครบ ${laundryRounds[st.round].fill.minutes} นาทีแล้ว ปิดน้ำแล้วกดปุ่มด้านล่าง'),
       LaundryPhase.betweenRounds => ('ต่อรอบ 2', 'เปิดน้ำเข้า ใส่น้ำยาปรับผ้านุ่ม แล้วกดเริ่ม'),
       LaundryPhase.done => ('เสร็จแล้ว ✅', 'เอาผ้าไปตากได้เลย'),
       _ => (_mmss(st.left(now)), '${laundryRounds[st.round].name} · กำลัง${st.step?.label ?? ''}'),
@@ -74,9 +143,9 @@ class _LaundryScreenState extends State<LaundryScreen> {
         Center(child: Text(sub, textAlign: TextAlign.center, style: TextStyle(fontSize: 13.5, color: kCText.withValues(alpha: .55)))),
         const SizedBox(height: 24),
         if (st.phase == LaundryPhase.idle || st.phase == LaundryPhase.done)
-          _bigButton('เริ่มปล่อยน้ำเข้า (5 นาที)', Icons.water_drop_outlined, kCGreen, Laundry.startFill),
+          _bigButton('เริ่มปล่อยน้ำเข้า (${laundryRounds.first.fill.minutes} นาที)', Icons.water_drop_outlined, kCGreen, Laundry.startFill),
         if (st.phase == LaundryPhase.betweenRounds)
-          _bigButton('เริ่มรอบ 2 — ปล่อยน้ำเข้า (5 นาที)', Icons.water_drop_outlined, kCGreen, Laundry.startFill),
+          _bigButton('เริ่มรอบ 2 — ปล่อยน้ำเข้า (${laundryRounds[st.round].fill.minutes} นาที)', Icons.water_drop_outlined, kCGreen, Laundry.startFill),
         if (st.phase == LaundryPhase.filling || waiting)
           _bigButton(round2 ? 'ปิดน้ำแล้ว — เริ่มปั่นกับน้ำยา' : 'ปิดน้ำแล้ว — เริ่มแช่ผ้า',
             Icons.check_rounded, waiting ? kCRed : kCSurf, Laundry.confirmWaterOff),
@@ -89,6 +158,7 @@ class _LaundryScreenState extends State<LaundryScreen> {
             ),
           _stepRow(i, s, st, now),
         ],
+        _healthCard(),
         const SizedBox(height: 16),
         Text('กดเริ่มเองได้ทุกวัน (ปุ่ม 🧺 มุมบนของหน้าแรก) · ทุก${laundryDayLabel()} มีแจ้งเตือนวันซักผ้าด้วย · แต่ละขั้นครบเวลาจะแจ้งเตือน '
             'ตอนปล่อยน้ำเข้าครบกด "ปิดน้ำแล้ว" ในแจ้งเตือนได้เลย (ถ้ายังไม่กดจะถามซ้ำทุก ${LaundrySettings.nagEvery} นาที) · จบรอบ 1 กด "เริ่มรอบ 2" ในแจ้งเตือนได้ · '

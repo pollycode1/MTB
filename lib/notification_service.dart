@@ -43,8 +43,18 @@ class NotificationService {
     );
     final androidImpl = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
     await androidImpl?.requestNotificationsPermission();
+    for (final old in ['laundry_timer', 'laundry_alarm']) {
+      // แทนด้วย $laundryChannel (ช่องเดิมอาจถูกระบบ/ผู้ผลิตเครื่องตั้งเป็นเงียบไว้ แก้จากแอพไม่ได้)
+      try { await androidImpl?.deleteNotificationChannel(old); } catch (_) {}
+    }
     try {
-      await androidImpl?.deleteNotificationChannel('laundry_timer'); // แทนด้วย laundry_alarm
+      // สร้างช่องไว้ก่อนเลย จะได้เช็ก/เปิดหน้าตั้งค่าของช่องนี้ได้ตั้งแต่ยังไม่เคยแจ้ง
+      await androidImpl?.createNotificationChannel(const AndroidNotificationChannel(
+        laundryChannel, _laundryChannelName,
+        description: _laundryChannelDesc,
+        importance: Importance.max,
+        audioAttributesUsage: AudioAttributesUsage.alarm,
+      ));
     } catch (_) {}
     await NotifLog.load();
     NotifLog.backfillRepeating(DateTime.now(), planHour: planReminderHour);
@@ -241,33 +251,93 @@ class NotificationService {
     } catch (_) {} // ทดสอบ/เครื่องไม่รองรับ
   }
 
+  static const laundryChannel = 'laundry_alarm2';
+  static const _laundryChannelName = 'ซักผ้า (เสียงปลุก)';
+  static const _laundryChannelDesc = 'แจ้งเมื่อปล่อยน้ำ/แช่/ปั่นครบเวลา ดังแม้ปิดเสียง วนจนกว่าจะกด';
+  static const laundryTestId = 9989;
+
+  static NotificationDetails _laundryDetails({bool askWaterOff = false, bool nextRound = false}) =>
+      NotificationDetails(android: AndroidNotificationDetails(
+        // ช่องเสียงปลุก: ดังแม้ปิดเสียง/โหมดสั่น และวนจนกว่าจะกด
+        laundryChannel, _laundryChannelName,
+        channelDescription: _laundryChannelDesc,
+        importance: Importance.max, priority: Priority.max,
+        category: AndroidNotificationCategory.alarm,
+        audioAttributesUsage: AudioAttributesUsage.alarm,
+        visibility: NotificationVisibility.public,
+        // เด้งเต็มจอ/เด้งหัวจอ แม้เครื่องปิดแบนเนอร์ไว้ · จอล็อกอยู่ก็เปิดจอขึ้นมา
+        fullScreenIntent: true,
+        additionalFlags: Int32List.fromList(const [_insistent]),
+        actions: [
+          if (askWaterOff) const AndroidNotificationAction(_waterOffAction, 'ปิดน้ำแล้ว ✓', showsUserInterface: true, cancelNotification: true),
+          if (nextRound) const AndroidNotificationAction(_nextRoundAction, 'เริ่มรอบ 2 (เปิดน้ำแล้ว)', showsUserInterface: true, cancelNotification: true),
+        ],
+      ));
+
   static Future<void> _laundryAt(int id, DateTime at, String title, String body, {bool askWaterOff = false, bool nextRound = false}) async {
     NotifLog.add(NotifEntry(id, at, title, body, payload: 'laundry'));
-    final details = NotificationDetails(android: AndroidNotificationDetails(
-      // ช่องเสียงปลุก: ดังแม้ปิดเสียง/โหมดสั่น และวนจนกว่าจะกด (ช่องเดิม laundry_timer ใช้เสียงแจ้งเตือนธรรมดา)
-      'laundry_alarm', 'ซักผ้า (เสียงปลุก)',
-      channelDescription: 'แจ้งเมื่อปล่อยน้ำ/แช่/ปั่นครบเวลา ดังแม้ปิดเสียง วนจนกว่าจะกด',
-      importance: Importance.max, priority: Priority.max,
-      category: AndroidNotificationCategory.alarm,
-      audioAttributesUsage: AudioAttributesUsage.alarm,
-      additionalFlags: Int32List.fromList(const [_insistent]),
-      actions: [
-        if (askWaterOff) const AndroidNotificationAction(_waterOffAction, 'ปิดน้ำแล้ว ✓', showsUserInterface: true, cancelNotification: true),
-        if (nextRound) const AndroidNotificationAction(_nextRoundAction, 'เริ่มรอบ 2 (เปิดน้ำแล้ว)', showsUserInterface: true, cancelNotification: true),
-      ],
-    ));
+    final details = _laundryDetails(askWaterOff: askWaterOff, nextRound: nextRound);
     Future<void> schedule(AndroidScheduleMode mode) => _plugin.zonedSchedule(
       id, title, body, tz.TZDateTime.from(at, tz.local), details,
       androidScheduleMode: mode,
       uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
       payload: 'laundry',
     );
-    try {
-      await schedule(AndroidScheduleMode.exactAllowWhileIdle);
-    } on PlatformException {
-      // Android 14+ ยังไม่ได้อนุญาต "การปลุกและการช่วยเตือน" → ใช้แบบไม่ตรงเป๊ะแทน (อาจช้าไปบ้าง)
-      await schedule(AndroidScheduleMode.inexactAllowWhileIdle);
+    // alarmClock = แบบนาฬิกาปลุก ระบบประหยัดแบตเลื่อน/ตัดทิ้งไม่ได้ (exactAllowWhileIdle บางยี่ห้อยังเลื่อนไปหลายนาที)
+    for (final mode in [AndroidScheduleMode.alarmClock, AndroidScheduleMode.exactAllowWhileIdle]) {
+      try {
+        return await schedule(mode);
+      } on PlatformException {
+        // ยังไม่ได้อนุญาต "การปลุกและการช่วยเตือน"
+      }
     }
+    await schedule(AndroidScheduleMode.inexactAllowWhileIdle); // ทางสุดท้าย อาจช้าไปบ้าง
+  }
+
+  /// ปุ่ม "ทดสอบเสียง" ในหน้าซักผ้า: แจ้งแบบเดียวกับตอนครบเวลา อีก [seconds] วินาที
+  static Future<void> testLaundryAlarm({int seconds = 5}) async {
+    if (!_ready) return;
+    await _plugin.cancel(laundryTestId);
+    try {
+      await _plugin.zonedSchedule(
+        laundryTestId, '🔔 ทดสอบเสียงซักผ้า', 'ถ้าได้ยินเสียงและเห็นแจ้งเตือนเด้งขึ้นมา = ใช้ได้ กดเพื่อปิด',
+        tz.TZDateTime.now(tz.local).add(Duration(seconds: seconds)), _laundryDetails(),
+        androidScheduleMode: AndroidScheduleMode.alarmClock,
+        uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
+        payload: 'laundry',
+      );
+    } on PlatformException {
+      await _plugin.show(laundryTestId, '🔔 ทดสอบเสียงซักผ้า', 'ยังไม่ได้อนุญาตการปลุก จึงแจ้งทันทีแทน', _laundryDetails(), payload: 'laundry');
+    }
+  }
+
+  /// เปิดแอพอยู่ตอนขั้นนี้ครบเวลา แต่แจ้งเตือนที่ตั้งไว้ไม่ขึ้น (ระบบเลื่อน/ตัดทิ้ง) → แจ้งเองเดี๋ยวนี้
+  static Future<void> ensureLaundryShown(int round, LaundryStep s) async {
+    if (!_ready) return;
+    try {
+      final active = await _plugin.getActiveNotifications();
+      if (active.any((n) => (n.id ?? -1) >= _laundryFillId && (n.id ?? -1) < laundryDayId)) return;
+    } catch (_) {}
+    final (title, body) = laundryEndText(round, s);
+    final fill = s.phase == LaundryPhase.filling;
+    final id = fill ? _laundryFillId : _laundryWashId + laundryRounds[round].wash.indexOf(s);
+    await _plugin.show(id, title, body, _laundryDetails(askWaterOff: fill, nextRound: s.nextRound), payload: 'laundry');
+  }
+
+  /// สถานะสิทธิ์ที่ทำให้แจ้งเตือนซักผ้าดัง/เด้ง (null = เช็กไม่ได้)
+  static Future<Map<String, dynamic>?> alarmHealth() async {
+    try {
+      return (await _alarm.invokeMapMethod<String, dynamic>('health', laundryChannel));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// เปิดหน้าตั้งค่าของระบบที่แก้เรื่องนั้น: notif | channel | exact | fsi | battery
+  static Future<void> openAlarmSetting(String what) async {
+    try {
+      await _alarm.invokeMethod('open', {'what': what, 'channel': laundryChannel});
+    } catch (_) {}
   }
 
   // [now] = ข้ามอันที่เลยเวลาไปแล้ว (ตอนตั้งใหม่ให้รอบที่ค้างอยู่)
