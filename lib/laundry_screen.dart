@@ -106,15 +106,19 @@ class _LaundryScreenState extends State<LaundryScreen> with WidgetsBindingObserv
     final now = DateTime.now();
     final st = Laundry.status(now);
     final isSat = now.weekday == LaundrySettings.weekday;
-    final round2 = st.round == 1;
+    final nx = st.next;
     final (headline, sub) = switch (st.phase) {
       LaundryPhase.idle => (isSat ? 'วันนี้วันซักผ้า 🧺' : 'ซักผ้า', 'เริ่มได้ทุกวัน กดตอนเปิดน้ำเข้าเครื่อง'),
-      LaundryPhase.waitWaterOff => ('ปิดน้ำหรือยัง?', 'ครบ ${laundryRounds[st.round].fill.minutes} นาทีแล้ว ปิดน้ำแล้วกดปุ่มด้านล่าง'),
+      LaundryPhase.waitWaterOff => ('ปิดน้ำหรือยัง?', 'ครบ ${st.step!.minutes} นาทีแล้ว ปิดน้ำแล้วกดปุ่มด้านล่าง'),
+      LaundryPhase.waitNext => ('${st.step!.label}ครบแล้ว', 'กดปุ่มด้านล่างเมื่อพร้อมเริ่ม${nx?.label ?? ''}'),
       LaundryPhase.betweenRounds => ('ต่อรอบ 2', 'เปิดน้ำเข้า ใส่น้ำยาปรับผ้านุ่ม แล้วกดเริ่ม'),
       LaundryPhase.done => ('เสร็จแล้ว ✅', 'เอาผ้าไปตากได้เลย'),
       _ => (_mmss(st.left(now)), '${laundryRounds[st.round].name} · กำลัง${st.step?.label ?? ''}'),
     };
-    final waiting = st.phase == LaundryPhase.waitWaterOff;
+    final waiting = st.waiting;
+    // ขั้นถัดไปของขั้นที่กำลังนับ (ปุ่ม "ปิดน้ำแล้ว" กดได้ก่อนครบ)
+    final afterFill = st.phase == LaundryPhase.filling || st.phase == LaundryPhase.waitWaterOff
+        ? laundryRows[st.pos + 1].$2 : null;
     return Scaffold(
       backgroundColor: kCBg,
       appBar: AppBar(
@@ -146,9 +150,11 @@ class _LaundryScreenState extends State<LaundryScreen> with WidgetsBindingObserv
           _bigButton('เริ่มปล่อยน้ำเข้า (${laundryRounds.first.fill.minutes} นาที)', Icons.water_drop_outlined, kCGreen, Laundry.startFill),
         if (st.phase == LaundryPhase.betweenRounds)
           _bigButton('เริ่มรอบ 2 — ปล่อยน้ำเข้า (${laundryRounds[st.round].fill.minutes} นาที)', Icons.water_drop_outlined, kCGreen, Laundry.startFill),
-        if (st.phase == LaundryPhase.filling || waiting)
-          _bigButton(round2 ? 'ปิดน้ำแล้ว — เริ่มปั่นกับน้ำยา' : 'ปิดน้ำแล้ว — เริ่มแช่ผ้า',
-            Icons.check_rounded, waiting ? kCRed : kCSurf, Laundry.confirmWaterOff),
+        if (afterFill != null)
+          _bigButton('ปิดน้ำแล้ว — เริ่ม${afterFill.label}',
+            Icons.check_rounded, waiting ? kCRed : kCSurf, () => Laundry.next(early: true)),
+        if (st.phase == LaundryPhase.waitNext && nx != null)
+          _bigButton('เริ่ม${nx.label} (${nx.minutes} นาที)', Icons.play_arrow_rounded, kCRed, Laundry.next),
         const SizedBox(height: 24),
         for (final (i, (r, s)) in laundryRows.indexed) ...[
           if (i == 0 || laundryRows[i - 1].$1 != r)
@@ -161,7 +167,7 @@ class _LaundryScreenState extends State<LaundryScreen> with WidgetsBindingObserv
         _healthCard(),
         const SizedBox(height: 16),
         Text('กดเริ่มเองได้ทุกวัน (ปุ่ม 🧺 มุมบนของหน้าแรก) · ทุก${laundryDayLabel()} มีแจ้งเตือนวันซักผ้าด้วย · แต่ละขั้นครบเวลาจะแจ้งเตือน '
-            'ตอนปล่อยน้ำเข้าครบกด "ปิดน้ำแล้ว" ในแจ้งเตือนได้เลย (ถ้ายังไม่กดจะถามซ้ำทุก ${LaundrySettings.nagEvery} นาที) · จบรอบ 1 กด "เริ่มรอบ 2" ในแจ้งเตือนได้ · '
+            'แล้วรอคุณกดเริ่มขั้นต่อไป (ในแอพหรือปุ่มในแจ้งเตือน ถ้ายังไม่กดจะถามซ้ำทุก ${LaundrySettings.nagEvery} นาที) · ระหว่างนับ ดูเวลาที่เหลือได้บนแถบแจ้งเตือนด้านบน · '
             'แตะขั้นไหนก็ได้เพื่อข้ามไปเริ่มขั้นนั้น · ปรับเวลาทุกขั้นได้ที่ปุ่ม ⚙ มุมขวาบน',
           style: TextStyle(fontSize: 11.5, height: 1.5, color: kCText.withValues(alpha: .4))),
       ]),
@@ -178,10 +184,10 @@ class _LaundryScreenState extends State<LaundryScreen> with WidgetsBindingObserv
 
   // i = ลำดับใน laundryRows · ก่อนขั้นปัจจุบัน = เสร็จ (ขั้นปล่อยน้ำเข้าถือว่าเสร็จตั้งแต่รอปิดน้ำ)
   Widget _stepRow(int i, LaundryStep s, LaundryStatus st, DateTime now) {
-    final fillDone = st.phase == LaundryPhase.waitWaterOff && i == st.pos;
+    final fillDone = st.waiting && i == st.pos; // ครบแล้ว รอกดขั้นต่อไป
     final done = i < st.pos || fillDone;
     final active = i == st.pos && !fillDone && st.endsAt != null;
-    final next = i == st.pos && st.phase == LaundryPhase.betweenRounds;
+    final next = (i == st.pos && st.phase == LaundryPhase.betweenRounds) || (st.waiting && i == st.pos + 1);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: active ? null : () => _confirmJump(i, s),
@@ -258,11 +264,12 @@ class _LaundryCardState extends State<LaundryCard> {
     final text = switch (st.phase) {
       LaundryPhase.idle => 'วันนี้วันซักผ้า · กดเพื่อเริ่มปล่อยน้ำเข้า',
       LaundryPhase.waitWaterOff => 'ปิดน้ำหรือยัง? กดเพื่อยืนยัน',
+      LaundryPhase.waitNext => '${st.step?.label ?? ''}ครบแล้ว · กดเพื่อเริ่ม${st.next?.label ?? ''}',
       LaundryPhase.betweenRounds => 'ต่อรอบ 2 · เปิดน้ำ ใส่น้ำยาปรับผ้านุ่ม แล้วกดเริ่ม',
       LaundryPhase.done => 'ซักผ้าเสร็จแล้ว ✅',
       _ => '${st.round == 1 ? 'รอบ 2 · ' : ''}กำลัง${st.step?.label ?? ''} · อีก $mins นาที',
     };
-    final alert = st.phase == LaundryPhase.waitWaterOff || st.phase == LaundryPhase.betweenRounds;
+    final alert = st.waiting || st.phase == LaundryPhase.betweenRounds;
     return GestureDetector(
       onTap: widget.onTap,
       child: Container(

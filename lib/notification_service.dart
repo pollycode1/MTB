@@ -17,7 +17,7 @@ class NotificationService {
   static void Function()? onPlanTap;
   static void Function()? onLastYearTap;
   static void Function()? onLaundryTap;
-  static void Function()? onLaundryWaterOff; // กด "ปิดน้ำแล้ว" ในแจ้งเตือน
+  static void Function()? onLaundryWaterOff; // กด "ปิดน้ำแล้ว" / "เริ่ม…" ในแจ้งเตือน
   static void Function()? onLaundryNextRound; // กด "เริ่มรอบ 2" ในแจ้งเตือน
   static const planReminderHour = 7; // เตือนวางแผนทุกวัน 07:00
 
@@ -27,7 +27,7 @@ class NotificationService {
     await _plugin.initialize(
       const InitializationSettings(android: android),
       onDidReceiveNotificationResponse: (r) {
-        if (r.actionId == _waterOffAction) {
+        if (r.actionId == _waterOffAction || r.actionId == _nextStepAction) {
           onLaundryWaterOff?.call();
           return;
         }
@@ -68,7 +68,7 @@ class NotificationService {
     if (d?.didNotificationLaunchApp != true) return null;
     final r = d!.notificationResponse;
     return switch (r?.actionId) {
-      _waterOffAction => 'laundry_water_off',
+      _waterOffAction || _nextStepAction => 'laundry_water_off',
       _nextRoundAction => 'laundry_next_round',
       _ => r?.payload,
     };
@@ -235,10 +235,10 @@ class NotificationService {
   }
 
   // ── ซักผ้า ─────────────────────────────────────────────────────────────────
-  // 9990 = ปล่อยน้ำเข้าครบ (มีปุ่มปิดน้ำแล้ว) · 9991–9993 = ถามซ้ำทุก nagEvery นาทีถ้ายังไม่กด
-  // 9994–9996 = ขั้นหลังปิดน้ำครบ (รอบ 1 แช่/ปั่น/ปล่อยออก · รอบ 2 ปั่นกับน้ำยา/ปล่อยออก) — ทีละรอบ จึงใช้ id ซ้ำได้ · 9997 = เตือนวันซักผ้าทุกเสาร์
-  static const _waterOffAction = 'water_off', _nextRoundAction = 'next_round';
-  static const _laundryFillId = 9990, _laundryNagCount = 3, _laundryWashId = 9994, laundryDayId = 9997;
+  // ครบแต่ละขั้นแล้วรอกดเริ่มขั้นต่อไป (ไม่เริ่มเอง): 9990 = ขั้นปัจจุบันครบ (มีปุ่มเริ่มขั้นต่อไป)
+  // 9991–9993 = ถามซ้ำทุก nagEvery นาทีถ้ายังไม่กด · 9988 = นับถอยหลังค้างบนแถบแจ้งเตือน · 9997 = เตือนวันซักผ้าทุกเสาร์
+  static const _waterOffAction = 'water_off', _nextRoundAction = 'next_round', _nextStepAction = 'next_step';
+  static const _laundryFillId = 9990, _laundryNagCount = 3, laundryDayId = 9997, _laundryProgressId = 9988;
   static const laundryAlarmVolume = 80; // % ของเสียงปลุก ระหว่างซักผ้า
   static const _alarm = MethodChannel('mtb/alarm');
   static const _insistent = 4; // Notification.FLAG_INSISTENT: เสียงวนจนกว่าจะกด/ปัดทิ้ง
@@ -256,7 +256,21 @@ class NotificationService {
   static const _laundryChannelDesc = 'แจ้งเมื่อปล่อยน้ำ/แช่/ปั่นครบเวลา ดังแม้ปิดเสียง วนจนกว่าจะกด';
   static const laundryTestId = 9989;
 
-  static NotificationDetails _laundryDetails({bool askWaterOff = false, bool nextRound = false}) =>
+  // ปุ่มในแจ้งเตือนตอนขั้นที่ [pos] ครบ: ปิดน้ำแล้ว / เริ่มรอบ 2 / เริ่มขั้นถัดไป (ขั้นสุดท้าย = ไม่มีปุ่ม)
+  static AndroidNotificationAction? _nextAction(int pos) {
+    if (pos < 0 || pos >= laundryRows.length - 1) return null;
+    final (r, s) = laundryRows[pos];
+    final (nr, ns) = laundryRows[pos + 1];
+    if (s.phase == LaundryPhase.filling) {
+      return const AndroidNotificationAction(_waterOffAction, 'ปิดน้ำแล้ว ✓', showsUserInterface: true, cancelNotification: true);
+    }
+    if (nr != r) {
+      return const AndroidNotificationAction(_nextRoundAction, 'เริ่มรอบ 2 (เปิดน้ำแล้ว)', showsUserInterface: true, cancelNotification: true);
+    }
+    return AndroidNotificationAction(_nextStepAction, 'เริ่ม${ns.label} ✓', showsUserInterface: true, cancelNotification: true);
+  }
+
+  static NotificationDetails _laundryDetails({AndroidNotificationAction? action}) =>
       NotificationDetails(android: AndroidNotificationDetails(
         // ช่องเสียงปลุก: ดังแม้ปิดเสียง/โหมดสั่น และวนจนกว่าจะกด
         laundryChannel, _laundryChannelName,
@@ -268,15 +282,12 @@ class NotificationService {
         // เด้งเต็มจอ/เด้งหัวจอ แม้เครื่องปิดแบนเนอร์ไว้ · จอล็อกอยู่ก็เปิดจอขึ้นมา
         fullScreenIntent: true,
         additionalFlags: Int32List.fromList(const [_insistent]),
-        actions: [
-          if (askWaterOff) const AndroidNotificationAction(_waterOffAction, 'ปิดน้ำแล้ว ✓', showsUserInterface: true, cancelNotification: true),
-          if (nextRound) const AndroidNotificationAction(_nextRoundAction, 'เริ่มรอบ 2 (เปิดน้ำแล้ว)', showsUserInterface: true, cancelNotification: true),
-        ],
+        actions: [if (action != null) action],
       ));
 
-  static Future<void> _laundryAt(int id, DateTime at, String title, String body, {bool askWaterOff = false, bool nextRound = false}) async {
+  static Future<void> _laundryAt(int id, DateTime at, String title, String body, AndroidNotificationAction? action) async {
     NotifLog.add(NotifEntry(id, at, title, body, payload: 'laundry'));
-    final details = _laundryDetails(askWaterOff: askWaterOff, nextRound: nextRound);
+    final details = _laundryDetails(action: action);
     Future<void> schedule(AndroidScheduleMode mode) => _plugin.zonedSchedule(
       id, title, body, tz.TZDateTime.from(at, tz.local), details,
       androidScheduleMode: mode,
@@ -312,16 +323,14 @@ class NotificationService {
   }
 
   /// เปิดแอพอยู่ตอนขั้นนี้ครบเวลา แต่แจ้งเตือนที่ตั้งไว้ไม่ขึ้น (ระบบเลื่อน/ตัดทิ้ง) → แจ้งเองเดี๋ยวนี้
-  static Future<void> ensureLaundryShown(int round, LaundryStep s) async {
+  static Future<void> ensureLaundryShown(int pos) async {
     if (!_ready) return;
     try {
       final active = await _plugin.getActiveNotifications();
       if (active.any((n) => (n.id ?? -1) >= _laundryFillId && (n.id ?? -1) < laundryDayId)) return;
     } catch (_) {}
-    final (title, body) = laundryEndText(round, s);
-    final fill = s.phase == LaundryPhase.filling;
-    final id = fill ? _laundryFillId : _laundryWashId + laundryRounds[round].wash.indexOf(s);
-    await _plugin.show(id, title, body, _laundryDetails(askWaterOff: fill, nextRound: s.nextRound), payload: 'laundry');
+    final (title, body) = laundryEndText(pos);
+    await _plugin.show(_laundryFillId, title, body, _laundryDetails(action: _nextAction(pos)), payload: 'laundry');
   }
 
   /// สถานะสิทธิ์ที่ทำให้แจ้งเตือนซักผ้าดัง/เด้ง (null = เช็กไม่ได้)
@@ -340,37 +349,60 @@ class NotificationService {
     } catch (_) {}
   }
 
-  // [now] = ข้ามอันที่เลยเวลาไปแล้ว (ตอนตั้งใหม่ให้รอบที่ค้างอยู่)
-  static Future<void> scheduleLaundryFill(int round, DateTime end, {DateTime? now}) async {
+  /// ขั้นที่ [pos] ครบตอน [end]: แจ้งเตือน + ถามซ้ำทุก nagEvery นาทีจนกว่าจะกดเริ่มขั้นต่อไป
+  /// + นับถอยหลังค้างไว้บนแถบแจ้งเตือนจนครบ · [now] = ข้ามอันที่เลยเวลาไปแล้ว (ตอนตั้งใหม่ให้ขั้นที่ค้างอยู่)
+  static Future<void> scheduleLaundryStep(int pos, DateTime end, {DateTime? now}) async {
     if (!_ready) return;
     final n = now ?? DateTime.now();
-    final (title, body) = laundryEndText(round, laundryRounds[round].fill);
+    final (r, s) = laundryRows[pos];
+    final (title, body) = laundryEndText(pos);
+    final action = _nextAction(pos);
     final every = LaundrySettings.nagEvery;
-    for (var i = 0; i <= _laundryNagCount; i++) {
+    final nags = action == null ? 0 : _laundryNagCount; // ขั้นสุดท้าย = เสร็จ ไม่ต้องถามซ้ำ
+    final fill = s.phase == LaundryPhase.filling;
+    final next = pos + 1 < laundryRows.length ? laundryRows[pos + 1].$2.label : '';
+    for (var i = 0; i <= nags; i++) {
       final at = end.add(Duration(minutes: every * i));
       if (!at.isAfter(n)) continue;
       await _laundryAt(_laundryFillId + i, at,
-          i == 0 ? title : '🚰 ยังไม่ได้ปิดน้ำ?',
-          i == 0 ? body : 'ปล่อยน้ำเข้าเกินมา ${every * i} นาทีแล้ว', askWaterOff: true);
+          i == 0 ? title : fill ? '🚰 ยังไม่ได้ปิดน้ำ?' : '⏰ ยังไม่ได้เริ่ม$next',
+          i == 0 ? body : fill ? 'ปล่อยน้ำเข้าเกินมา ${every * i} นาทีแล้ว' : '${s.label}ครบมา ${every * i} นาทีแล้ว',
+          action);
     }
     await NotifLog.save();
+    if (end.isAfter(n)) await _showProgress(r, s, end, n);
   }
 
-  static Future<void> scheduleLaundryWash(int round, List<(LaundryStep, DateTime)> ends, {DateTime? now}) async {
-    if (!_ready) return;
-    final n = now ?? DateTime.now();
-    var id = _laundryWashId;
-    for (final (s, at) in ends) {
-      final (title, body) = laundryEndText(round, s);
-      if (at.isAfter(n)) await _laundryAt(id, at, title, body, nextRound: s.nextRound);
-      id++;
-    }
-    await NotifLog.save();
+  // แจ้งเตือนเงียบค้างบนแถบด้านบน: นับถอยหลังของระบบเอง (ไม่ต้องเปิดแอพ) หายเองตอนครบ
+  static Future<void> _showProgress(int round, LaundryStep s, DateTime end, DateTime now) async {
+    try {
+      await _plugin.show(
+        _laundryProgressId,
+        '${s.emoji} กำลัง${s.label}',
+        '${laundryRounds[round].name} · ครบ ${end.hour.toString().padLeft(2, '0')}:${end.minute.toString().padLeft(2, '0')}',
+        NotificationDetails(android: AndroidNotificationDetails(
+          'laundry_progress', 'ซักผ้า (นับถอยหลัง)',
+          channelDescription: 'เวลาที่เหลือของขั้นที่กำลังซัก แสดงค้างบนแถบแจ้งเตือน',
+          importance: Importance.low, priority: Priority.low,
+          playSound: false, enableVibration: false, onlyAlertOnce: true,
+          ongoing: true, autoCancel: false,
+          category: AndroidNotificationCategory.progress,
+          visibility: NotificationVisibility.public,
+          showWhen: true,
+          when: end.millisecondsSinceEpoch,
+          usesChronometer: true,
+          chronometerCountDown: true,
+          timeoutAfter: end.difference(now).inMilliseconds, // ครบแล้วหายไปเอง
+        )),
+        payload: 'laundry',
+      );
+    } catch (_) {}
   }
 
   // ยกเลิกตัวจับเวลาซักผ้าทั้งหมด (ไม่รวมเตือนวันเสาร์) + ปิดแจ้งเตือนที่ค้างอยู่บนเครื่อง
   static Future<void> cancelLaundry() async {
     if (!_ready) return;
+    await _plugin.cancel(_laundryProgressId);
     for (var id = _laundryFillId; id < laundryDayId; id++) {
       await _plugin.cancel(id);
     }

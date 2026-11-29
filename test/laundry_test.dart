@@ -6,44 +6,34 @@ import 'package:mtb/laundry_screen.dart';
 import 'package:mtb/notif_log.dart';
 
 void main() {
-  test('laundry: round 1 fill 5 → soak 20 → spin 10 → drain 3, round 2 fill 5 → spin 10 → drain 3', () {
-    final fill = DateTime(2026, 11, 21, 8, 0); // เสาร์
-    LaundryStatus st(int r, DateTime? f, DateTime? w, int min) => laundryStatus(r, f, w, fill.add(Duration(minutes: min)));
-    LaundryPhase at(int r, DateTime? f, DateTime? w, int min) => st(r, f, w, min).phase;
+  test('laundry: each step ends then waits for the user to start the next one', () {
+    final t0 = DateTime(2026, 11, 21, 8, 0); // เสาร์
+    LaundryStatus st(int pos, int startMin, int nowMin) =>
+        laundryStatus(pos, t0.add(Duration(minutes: startMin)), t0.add(Duration(minutes: nowMin)));
+    LaundryPhase at(int pos, int startMin, int nowMin) => st(pos, startMin, nowMin).phase;
 
-    expect(at(0, null, null, 0), LaundryPhase.idle);
-    expect(at(0, fill, null, 0), LaundryPhase.filling);
-    expect(st(0, fill, null, 3).left(fill.add(const Duration(minutes: 3))), const Duration(minutes: 2));
-    expect(at(0, fill, null, 5), LaundryPhase.waitWaterOff); // ไม่เริ่มแช่เองจนกว่าจะกดปิดน้ำ
-    expect(at(0, fill, null, 60), LaundryPhase.waitWaterOff);
-    expect(at(0, fill, null, 5 + 180), LaundryPhase.idle); // ค้างนานเกิน = เริ่มใหม่
-
-    final wash = fill.add(const Duration(minutes: 7)); // กดปิดน้ำตอน 08:07
-    expect(at(0, fill, wash, 7), LaundryPhase.soak);
-    expect(at(0, fill, wash, 26), LaundryPhase.soak);
-    expect(at(0, fill, wash, 27), LaundryPhase.spin);
-    expect(at(0, fill, wash, 37), LaundryPhase.drain);
-    // จบรอบ 1 → รอเริ่มรอบ 2 (น้ำยาปรับผ้านุ่ม) ไม่ใช่เสร็จ
-    expect(at(0, fill, wash, 40), LaundryPhase.betweenRounds);
-    expect(st(0, fill, wash, 40).round, 1);
-    expect(st(0, fill, wash, 40).pos, 4); // แถว "ปล่อยน้ำเข้า + น้ำยาปรับผ้านุ่ม"
-    expect(at(0, fill, wash, 40 + 180), LaundryPhase.idle);
-    expect(laundryWashEnds(0, wash).map((e) => e.$2),
-        [DateTime(2026, 11, 21, 8, 27), DateTime(2026, 11, 21, 8, 37), DateTime(2026, 11, 21, 8, 40)]);
-    expect(laundryWashEnds(0, wash).last.$1.nextRound, isTrue);
-
-    final fill2 = fill.add(const Duration(minutes: 45)); // 08:45 เริ่มรอบ 2
-    expect(at(1, fill2, null, 45), LaundryPhase.filling);
-    expect(at(1, fill2, null, 50), LaundryPhase.waitWaterOff);
-    final wash2 = fill.add(const Duration(minutes: 51));
-    expect(at(1, fill2, wash2, 51), LaundryPhase.spin); // ไม่มีแช่ในรอบ 2
-    expect(st(1, fill2, wash2, 51).step!.label, 'ปั่นกับน้ำยาปรับผ้านุ่ม');
-    expect(at(1, fill2, wash2, 61), LaundryPhase.drain);
-    expect(at(1, fill2, wash2, 64), LaundryPhase.done);
-    expect(st(1, fill2, wash2, 64).pos, laundryRows.length);
-    expect(at(1, fill2, wash2, 64 + 60), LaundryPhase.idle);
-    expect(laundryWashEnds(1, wash2).map((e) => e.$2), [DateTime(2026, 11, 21, 9, 1), DateTime(2026, 11, 21, 9, 4)]);
+    expect(laundryStatus(-1, null, t0).phase, LaundryPhase.idle);
+    expect(at(0, 0, 0), LaundryPhase.filling);
+    expect(st(0, 0, 3).left(t0.add(const Duration(minutes: 3))), const Duration(minutes: 2));
+    expect(at(0, 0, 5), LaundryPhase.waitWaterOff); // ไม่เริ่มแช่เองจนกว่าจะกดปิดน้ำ
+    expect(at(0, 0, 5 + 180), LaundryPhase.idle); // ค้างนานเกิน = เริ่มใหม่
+    expect(at(1, 7, 26), LaundryPhase.soak);
+    expect(at(1, 7, 27), LaundryPhase.waitNext); // แช่ครบ → รอกดเริ่มปั่น ไม่ปั่นเอง
+    expect(st(1, 7, 60).next!.label, 'ปั่น');
+    expect(at(2, 30, 39), LaundryPhase.spin);
+    expect(at(2, 30, 40), LaundryPhase.waitNext);
+    expect(at(3, 41, 44), LaundryPhase.betweenRounds); // จบรอบ 1 → รอเริ่มรอบ 2
+    expect([st(3, 41, 44).round, st(3, 41, 44).pos], [1, 4]);
+    expect(at(4, 45, 50), LaundryPhase.waitWaterOff);
+    expect(st(5, 51, 51).step!.label, 'ปั่นกับน้ำยาปรับผ้านุ่ม');
+    expect(at(5, 51, 61), LaundryPhase.waitNext);
+    expect(at(6, 62, 65), LaundryPhase.done);
+    expect(st(6, 62, 65).pos, laundryRows.length);
+    expect(at(6, 62, 65 + 60), LaundryPhase.idle);
     expect(laundryRows.length, 7);
+    expect(laundryEndText(1).$2, contains('เริ่มปั่น'));
+    expect(laundryEndText(3).$1, contains('รอบ 2'));
+    expect(laundryEndText(6).$1, contains('เสร็จ'));
   });
 
   test('next laundry day', () {
@@ -57,11 +47,10 @@ void main() {
   test('custom laundry times change the timeline and notification text', () {
     LaundrySettings.fromJson({'steps': {'fill1': 7, 'soak1': 30}, 'weekday': 7, 'hour': 9, 'minute': 15, 'nag': 3});
     final fill = DateTime(2026, 11, 22, 9);
-    expect(laundryStatus(0, fill, null, fill.add(const Duration(minutes: 6))).phase, LaundryPhase.filling);
-    expect(laundryStatus(0, fill, null, fill.add(const Duration(minutes: 7))).phase, LaundryPhase.waitWaterOff);
-    final wash = fill.add(const Duration(minutes: 8));
-    expect(laundryWashEnds(0, wash).map((e) => e.$2).first, DateTime(2026, 11, 22, 9, 38));
-    expect(laundryEndText(0, laundryRounds[0].fill).$2, contains('แช่ผ้า 30 นาที'));
+    expect(laundryStatus(0, fill, fill.add(const Duration(minutes: 6))).phase, LaundryPhase.filling);
+    expect(laundryStatus(0, fill, fill.add(const Duration(minutes: 7))).phase, LaundryPhase.waitWaterOff);
+    expect(laundryStatus(1, fill, fill.add(const Duration(minutes: 29))).phase, LaundryPhase.soak);
+    expect(laundryEndText(0).$2, contains('แช่ผ้า 30 นาที'));
     expect(laundryDayLabel(), 'วันอาทิตย์ 09:15');
     final back = LaundrySettings.toJson();
     LaundrySettings.fromJson({});
@@ -90,16 +79,30 @@ void main() {
     await tester.pump();
     expect(Laundry.status().phase, LaundryPhase.soak);
     expect(find.text('รอบ 1 · ซัก · กำลังแช่ผ้า'), findsOneWidget);
-    expect(find.text('รอบ 2 · น้ำยาปรับผ้านุ่ม'), findsOneWidget);
+
+    // แช่ครบ → รอกด ไม่ปั่นเอง
+    Laundry.at = DateTime.now().subtract(const Duration(minutes: 21));
+    await tester.pump(const Duration(seconds: 1)); // หน้าจอนับเวลาใหม่ทุกวินาที
+    expect(Laundry.status().phase, LaundryPhase.waitNext);
+    await tester.tap(find.text('เริ่มปั่น (10 นาที)'));
+    await tester.pump();
+    expect(Laundry.status().phase, LaundryPhase.spin);
+
+    // แตะขั้นในรายการ = ข้ามไปขั้นนั้น
+    await tester.tap(find.text('ปล่อยน้ำออก').first);
+    await tester.pump();
+    await tester.tap(find.text('เริ่มขั้นนี้'));
+    await tester.pump();
+    expect([Laundry.status().phase, Laundry.pos], [LaundryPhase.drain, 3]);
 
     // จบรอบ 1 แล้ว → ปุ่มเริ่มรอบ 2
-    Laundry.washAt = DateTime.now().subtract(const Duration(minutes: 34));
-    await tester.pump(const Duration(seconds: 1)); // หน้าจอนับเวลาใหม่ทุกวินาที
+    Laundry.at = DateTime.now().subtract(const Duration(minutes: 4));
+    await tester.pump(const Duration(seconds: 1));
     expect(Laundry.status().phase, LaundryPhase.betweenRounds);
     await tester.tap(find.text('เริ่มรอบ 2 — ปล่อยน้ำเข้า (5 นาที)'));
     await tester.pump();
     expect([Laundry.status().phase, Laundry.status().round], [LaundryPhase.filling, 1]);
-    await tester.tap(find.text('ปิดน้ำแล้ว — เริ่มปั่นกับน้ำยา'));
+    await tester.tap(find.text('ปิดน้ำแล้ว — เริ่มปั่นกับน้ำยาปรับผ้านุ่ม'));
     await tester.pump();
     expect(Laundry.status().phase, LaundryPhase.spin);
     await Laundry.reset();

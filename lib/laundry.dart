@@ -8,9 +8,11 @@ import 'notification_service.dart';
 // รอบ 1 ซัก: ปล่อยน้ำเข้า 5 → (กด "ปิดน้ำแล้ว") → แช่ผ้า 20 → ปั่น 10 → ปล่อยน้ำออก 3
 // รอบ 2 น้ำยาปรับผ้านุ่ม: (กด "เริ่มรอบ 2") ปล่อยน้ำเข้า 5 → (กด "ปิดน้ำแล้ว") → ปั่นกับน้ำยา 10 → ปล่อยน้ำออก 3
 // (นาทีคือค่าเริ่มต้น ปรับเองได้ในหน้าตั้งค่าซักผ้า → LaundrySettings)
-// เก็บแค่รอบที่ + เวลาเริ่ม 2 ค่า ที่เหลือคิดจากเวลาปัจจุบัน → ปิดแอพไปแล้วกลับมาก็ยังนับถูก
+// ทุกขั้นครบแล้วรอกดเริ่มขั้นต่อไปเอง (ในแอพหรือในแจ้งเตือน)
+// เก็บแค่ขั้นที่ + เวลาเริ่มขั้นนั้น ที่เหลือคิดจากเวลาปัจจุบัน → ปิดแอพไปแล้วกลับมาก็ยังนับถูก
 
-enum LaundryPhase { idle, filling, waitWaterOff, soak, spin, drain, betweenRounds, done }
+// waitWaterOff / waitNext / betweenRounds = ขั้นครบแล้ว รอผู้ใช้กดเริ่มขั้นต่อไป (ไม่เริ่มเอง)
+enum LaundryPhase { idle, filling, waitWaterOff, soak, spin, drain, waitNext, betweenRounds, done }
 
 class LaundryStep {
   final String key; // ใช้เก็บเวลาที่ผู้ใช้ปรับเอง
@@ -26,7 +28,7 @@ class LaundryStep {
 class LaundryRound {
   final String name;
   final LaundryStep fill;
-  final List<LaundryStep> wash; // ต่อกันอัตโนมัติหลังกดปิดน้ำ
+  final List<LaundryStep> wash; // ครบแต่ละขั้นแล้วรอกดเริ่มขั้นต่อไป
   const LaundryRound(this.name, this.fill, this.wash);
 }
 
@@ -46,22 +48,20 @@ const laundryRounds = [
     ]),
 ];
 
-// ข้อความแจ้งเตือนตอนขั้นนี้ครบ (คิดจากเวลาที่ตั้งไว้ตอนนี้)
-(String, String) laundryEndText(int round, LaundryStep s) {
-  final def = laundryRounds[round];
+// ข้อความแจ้งเตือนตอนขั้นที่ [pos] (ลำดับใน laundryRows) ครบ (คิดจากเวลาที่ตั้งไว้ตอนนี้)
+(String, String) laundryEndText(int pos) {
+  final s = laundryRows[pos].$2;
+  if (pos == laundryRows.length - 1) {
+    return ('${s.emoji} ซักผ้าเสร็จแล้ว', '${s.label}ครบ ${s.minutes} นาที เอาผ้าไปตากได้เลย');
+  }
+  final next = laundryRows[pos + 1].$2;
   if (s.phase == LaundryPhase.filling) {
-    final next = def.wash.first;
     return ('${s.emoji} ครบ ${s.minutes} นาทีแล้ว — ปิดน้ำหรือยัง?', 'ปิดน้ำแล้วกด "ปิดน้ำแล้ว" เพื่อเริ่ม${next.label} ${next.minutes} นาที');
   }
-  final k = def.wash.indexOf(s);
-  if (k >= 0 && k < def.wash.length - 1) {
-    final next = def.wash[k + 1];
-    return ('${s.emoji} ${s.label}ครบ ${s.minutes} นาที', 'ได้เวลา${next.label} ${next.minutes} นาที');
-  }
-  if (round < laundryRounds.length - 1) {
+  if (laundryRows[pos + 1].$1 != laundryRows[pos].$1) {
     return ('${s.emoji} ${s.label}ครบ — ต่อรอบ 2', 'เปิดน้ำเข้า ใส่น้ำยาปรับผ้านุ่ม แล้วกด "เริ่มรอบ 2"');
   }
-  return ('${s.emoji} ซักผ้าเสร็จแล้ว', '${s.label}ครบ ${s.minutes} นาที เอาผ้าไปตากได้เลย');
+  return ('${s.emoji} ${s.label}ครบ ${s.minutes} นาที', 'กด "เริ่ม${next.label}" เมื่อพร้อม (${next.minutes} นาที)');
 }
 
 // เวลาที่ผู้ใช้ปรับเอง (หน้าตั้งค่าซักผ้า) · prefs laundry_times
@@ -107,54 +107,34 @@ class LaundrySettings {
 final laundryRows = [
   for (final (r, round) in laundryRounds.indexed) ...[(r, round.fill), for (final s in round.wash) (r, s)],
 ];
-int _rowStart(int round) => [for (var r = 0; r < round; r++) 1 + laundryRounds[r].wash.length].fold(0, (a, b) => a + b);
 
 class LaundryStatus {
   final LaundryPhase phase;
   final int round; // 0 = รอบซัก, 1 = รอบน้ำยาปรับผ้านุ่ม
-  final int pos; // ลำดับใน laundryRows ของขั้นปัจจุบัน (-1 = ยังไม่เริ่ม, laundryRows.length = เสร็จ)
-  final DateTime? endsAt; // ขั้นปัจจุบันครบเวลาเมื่อไร (null = ไม่ได้นับอยู่)
+  final int pos; // ลำดับใน laundryRows ของขั้นปัจจุบัน/ขั้นที่เพิ่งครบ (-1 = ยังไม่เริ่ม, laundryRows.length = เสร็จ)
+  final DateTime? endsAt; // ขั้นปัจจุบันครบเมื่อไร (null = ไม่ได้นับอยู่)
   const LaundryStatus(this.phase, {this.round = 0, this.pos = -1, this.endsAt});
   LaundryStep? get step => pos >= 0 && pos < laundryRows.length ? laundryRows[pos].$2 : null;
+  bool get waiting => phase == LaundryPhase.waitWaterOff || phase == LaundryPhase.waitNext;
+  // ขั้นที่จะเริ่มเมื่อกด (ตอนรอ)
+  LaundryStep? get next => waiting && pos + 1 < laundryRows.length ? laundryRows[pos + 1].$2 : null;
   Duration left(DateTime now) => endsAt == null || !endsAt!.isAfter(now) ? Duration.zero : endsAt!.difference(now);
 }
 
-LaundryStatus laundryStatus(int round, DateTime? fillAt, DateTime? washAt, DateTime now) {
-  final r = round.clamp(0, laundryRounds.length - 1);
-  final def = laundryRounds[r];
-  final start = _rowStart(r);
-  if (washAt != null) {
-    var end = washAt;
-    for (final (k, s) in def.wash.indexed) {
-      end = end.add(Duration(minutes: s.minutes));
-      if (now.isBefore(end)) return LaundryStatus(s.phase, round: r, pos: start + 1 + k, endsAt: end);
-    }
-    if (r < laundryRounds.length - 1) {
-      // รอเริ่มรอบถัดไป · ทิ้งไว้นานเกิน 3 ชม. = เริ่มใหม่
-      return now.difference(end) < const Duration(hours: 3)
-          ? LaundryStatus(LaundryPhase.betweenRounds, round: r + 1, pos: _rowStart(r + 1))
-          : const LaundryStatus(LaundryPhase.idle);
-    }
-    // เสร็จนานเกิน 1 ชม. = ไม่โชว์ค้างไว้แล้ว
-    return now.difference(end) < const Duration(hours: 1)
-        ? LaundryStatus(LaundryPhase.done, round: r, pos: laundryRows.length)
-        : const LaundryStatus(LaundryPhase.idle);
-  }
-  if (fillAt != null) {
-    final end = fillAt.add(Duration(minutes: def.fill.minutes));
-    if (now.isBefore(end)) return LaundryStatus(LaundryPhase.filling, round: r, pos: start, endsAt: end);
-    // ลืมกดยืนยันไว้นานเกิน 3 ชม. (เช่นจากสัปดาห์ก่อน) = เริ่มใหม่
-    return now.difference(end) < const Duration(hours: 3)
-        ? LaundryStatus(LaundryPhase.waitWaterOff, round: r, pos: start)
-        : const LaundryStatus(LaundryPhase.idle);
-  }
-  return const LaundryStatus(LaundryPhase.idle);
-}
-
-// เวลาที่แต่ละขั้นต่อจากกดปิดน้ำของรอบนี้ครบ
-List<(LaundryStep, DateTime)> laundryWashEnds(int round, DateTime washAt) {
-  var end = washAt;
-  return [for (final s in laundryRounds[round].wash) (s, end = end.add(Duration(minutes: s.minutes)))];
+// [pos] = ขั้นที่เริ่มล่าสุด, [at] = เวลาที่กดเริ่มขั้นนั้น
+LaundryStatus laundryStatus(int pos, DateTime? at, DateTime now) {
+  if (at == null || pos < 0 || pos >= laundryRows.length) return const LaundryStatus(LaundryPhase.idle);
+  final (r, s) = laundryRows[pos];
+  final end = at.add(Duration(minutes: s.minutes));
+  if (now.isBefore(end)) return LaundryStatus(s.phase, round: r, pos: pos, endsAt: end);
+  final last = pos == laundryRows.length - 1;
+  // ทิ้งไว้นานเกิน (เสร็จแล้ว 1 ชม. / ลืมกด 3 ชม. เช่นจากสัปดาห์ก่อน) = เริ่มใหม่
+  if (now.difference(end) >= Duration(hours: last ? 1 : 3)) return const LaundryStatus(LaundryPhase.idle);
+  if (last) return LaundryStatus(LaundryPhase.done, round: r, pos: laundryRows.length);
+  if (s.phase == LaundryPhase.filling) return LaundryStatus(LaundryPhase.waitWaterOff, round: r, pos: pos);
+  final nextRound = laundryRows[pos + 1].$1;
+  if (nextRound != r) return LaundryStatus(LaundryPhase.betweenRounds, round: nextRound, pos: pos + 1);
+  return LaundryStatus(LaundryPhase.waitNext, round: r, pos: pos);
 }
 
 // วันซักผ้าครั้งถัดไป (ถ้าวันนี้ใช่และยังไม่ถึงเวลา = วันนี้)
@@ -171,9 +151,9 @@ String laundryDayLabel() =>
     'วัน${laundryWeekdays[LaundrySettings.weekday - 1]} ${LaundrySettings.hour.toString().padLeft(2, '0')}:${LaundrySettings.minute.toString().padLeft(2, '0')}';
 
 class Laundry {
-  static const _pref = 'laundry_state'; // {"round": 0|1, "fill": iso, "wash": iso} เก็บรวมใน key เดียว
-  static int round = 0;
-  static DateTime? fillAt, washAt;
+  static const _pref = 'laundry_state2'; // {"pos": ลำดับขั้น, "at": iso เวลาเริ่มขั้นนั้น} (laundry_state เดิมเลิกใช้)
+  static int pos = -1;
+  static DateTime? at;
   static final changed = ValueNotifier<int>(0); // หน้าซักผ้าฟังไว้ (กดปุ่มในแจ้งเตือนตอนเปิดหน้าอยู่)
   static Future<void> _queue = Future.value();
 
@@ -182,7 +162,7 @@ class Laundry {
 
   // ── เฝ้าตอนเปิดแอพอยู่: ขั้นที่นับอยู่ครบเวลา → ถ้าแจ้งเตือนที่ตั้งไว้ไม่ขึ้นภายในไม่กี่วินาที แจ้งเองเลย ──
   static Timer? _watch;
-  static (int, LaundryStep, DateTime)? _counting; // รอบ · ขั้น · ครบเมื่อไร ของขั้นที่กำลังนับ
+  static (int, DateTime)? _counting; // ขั้น · ครบเมื่อไร ของขั้นที่กำลังนับ
 
   static void startWatch() {
     _watch ??= Timer.periodic(const Duration(seconds: 3), (_) => _check());
@@ -192,84 +172,79 @@ class Laundry {
     final now = DateTime.now();
     final prev = _counting;
     final st = status(now);
-    final s = st.step;
-    _counting = st.endsAt != null && s != null ? (st.round, s, st.endsAt!) : null;
-    if (prev == null || _counting?.$3 == prev.$3) return;
-    // เพิ่งครบ (ไม่ใช่กดยกเลิก/กดปิดน้ำก่อนเวลา) · รอ 4 วิให้แจ้งเตือนที่ตั้งไว้ขึ้นก่อน
-    final (r, step, end) = prev;
-    if (now.isBefore(end) || now.difference(end) > const Duration(minutes: 1)) return;
-    if (st.phase == LaundryPhase.idle) return;
+    _counting = st.endsAt != null ? (st.pos, st.endsAt!) : null;
+    if (prev == null || _counting != null) return;
+    final (p, end) = prev;
+    // เพิ่งครบ (ไม่ใช่กดยกเลิก/กดข้ามก่อนเวลา) · รอ 4 วิให้แจ้งเตือนที่ตั้งไว้ขึ้นก่อน
+    if (pos != p || now.isBefore(end) || now.difference(end) > const Duration(minutes: 1)) return;
+    final startedAt = at;
     Future.delayed(const Duration(seconds: 4), () {
-      final again = status();
-      if (again.phase != st.phase || again.pos != st.pos) return; // กดไปต่อแล้ว
-      NotificationService.ensureLaundryShown(r, step);
+      if (pos != p || at != startedAt) return; // กดไปต่อแล้ว
+      NotificationService.ensureLaundryShown(p);
     });
   }
 
-  static LaundryStatus status([DateTime? now]) => laundryStatus(round, fillAt, washAt, now ?? DateTime.now());
+  static LaundryStatus status([DateTime? now]) => laundryStatus(pos, at, now ?? DateTime.now());
 
   static Future<void> load() async {
     await LaundrySettings.load();
     final p = await SharedPreferences.getInstance();
     try {
       final j = jsonDecode(p.getString(_pref) ?? '{}') as Map<String, dynamic>;
-      round = (j['round'] as num?)?.toInt() ?? 0;
-      fillAt = DateTime.tryParse(j['fill'] as String? ?? '');
-      washAt = DateTime.tryParse(j['wash'] as String? ?? '');
+      pos = (j['pos'] as num?)?.toInt() ?? -1;
+      at = DateTime.tryParse(j['at'] as String? ?? '');
     } catch (_) {
-      round = 0;
-      fillAt = washAt = null;
+      pos = -1;
+      at = null;
     }
     changed.value++;
   }
 
   static Future<void> _save() async {
     final p = await SharedPreferences.getInstance();
-    await p.setString(_pref, jsonEncode({
-      'round': round,
-      if (fillAt != null) 'fill': fillAt!.toIso8601String(),
-      if (washAt != null) 'wash': washAt!.toIso8601String(),
-    }));
+    await p.setString(_pref, jsonEncode({'pos': pos, if (at != null) 'at': at!.toIso8601String()}));
     changed.value++;
   }
 
-  static Future<void> _fill(int r) async {
-    round = r;
-    fillAt = DateTime.now();
-    washAt = null;
+  // เริ่มนับขั้นที่ [p] ตั้งแต่ตอนนี้ + ตั้งแจ้งเตือนตอนครบ
+  static Future<void> _start(int p) async {
+    pos = p;
+    at = DateTime.now();
     await _save();
     await NotificationService.cancelLaundry();
     await NotificationService.laundryVolume(true);
-    await NotificationService.scheduleLaundryFill(r, fillAt!.add(Duration(minutes: laundryRounds[r].fill.minutes)));
+    await _schedule(at!);
   }
 
-  // เริ่มปล่อยน้ำเข้า: ถ้ารอรอบ 2 อยู่ = เริ่มรอบ 2 · นอกนั้น = เริ่มรอบ 1 ใหม่
+  static Future<void> _schedule(DateTime now) async {
+    final st = status(now);
+    if (st.endsAt == null && !st.waiting) return;
+    final end = at!.add(Duration(minutes: laundryRows[pos].$2.minutes));
+    await NotificationService.scheduleLaundryStep(pos, end, now: now);
+  }
+
+  // ปุ่มใหญ่ตอนยังไม่เริ่ม/เสร็จแล้ว/รอรอบ 2: รอรอบ 2 อยู่ = เริ่มรอบ 2 · นอกนั้น = เริ่มรอบ 1 ใหม่
   static Future<void> startFill() => _serial(() async {
     final st = status();
-    await _fill(st.phase == LaundryPhase.betweenRounds ? st.round : 0);
+    await _start(st.phase == LaundryPhase.betweenRounds ? st.pos : 0);
   });
 
-  // ปุ่ม "เริ่มรอบ 2" ในแจ้งเตือน — รับเฉพาะตอนรอรอบ 2 อยู่จริง
-  static Future<void> startNextRound() => _serial(() async {
-    await load();
+  /// กดเริ่มขั้นต่อไป (ปุ่มในแอพ หรือ "ปิดน้ำแล้ว"/"เริ่ม…"/"เริ่มรอบ 2" ในแจ้งเตือน)
+  /// รับเฉพาะตอนขั้นปัจจุบันครบแล้วรอกดอยู่ · [early] = ให้กดได้ก่อนครบด้วย (ปุ่ม "ปิดน้ำแล้ว" ในแอพ)
+  static Future<void> next({bool early = false}) => _serial(() async {
     final st = status();
-    if (st.phase == LaundryPhase.betweenRounds) await _fill(st.round);
+    final waiting = st.waiting || st.phase == LaundryPhase.betweenRounds;
+    final counting = st.endsAt != null;
+    if (!waiting && !(early && counting)) return; // กดแจ้งเตือนเก่าที่ค้าง/กดซ้ำ
+    if (pos + 1 < laundryRows.length) await _start(pos + 1);
   });
 
-  // ปิดน้ำแล้ว → ขั้นที่เหลือของรอบนี้ต่อกันอัตโนมัติ
-  // รับเฉพาะตอนกำลังปล่อยน้ำเข้า/รอปิดน้ำ (กดแจ้งเตือนเก่าที่ค้าง หรือกดซ้ำ ไม่เริ่มรอบใหม่)
-  static Future<void> confirmWaterOff() => _serial(() async {
-    await load();
-    final phase = status().phase;
-    if (phase != LaundryPhase.filling && phase != LaundryPhase.waitWaterOff) return;
-    washAt = DateTime.now();
-    await _save();
-    await NotificationService.cancelLaundry();
-    await NotificationService.laundryVolume(true);
-    await NotificationService.scheduleLaundryWash(round, laundryWashEnds(round, washAt!));
+  /// แตะขั้นในรายการ = ข้ามไปเริ่มขั้นนั้นเลย · [p] = ลำดับใน laundryRows
+  static Future<void> jumpTo(int p) => _serial(() async {
+    if (p >= 0 && p < laundryRows.length) await _start(p);
   });
 
-  // เปลี่ยนเวลาในหน้าตั้งค่า → ตั้งแจ้งเตือนของรอบที่กำลังซักใหม่ตามเวลาใหม่ + วันซักผ้าประจำสัปดาห์
+  // เปลี่ยนเวลาในหน้าตั้งค่า → ตั้งแจ้งเตือนของขั้นที่กำลังซักใหม่ตามเวลาใหม่ + วันซักผ้าประจำสัปดาห์
   static Future<void> settingsChanged() async {
     await LaundrySettings.save();
     changed.value++;
@@ -278,47 +253,22 @@ class Laundry {
     await NotificationService.rescheduleLaundryDay();
   }
 
-  /// แตะขั้นในรายการ = ข้ามไปเริ่มขั้นนั้นเลย (ขั้นก่อนหน้าถือว่าเสร็จ) · [pos] = ลำดับใน laundryRows
-  static Future<void> jumpTo(int pos) => _serial(() async {
-    if (pos < 0 || pos >= laundryRows.length) return;
-    final (r, s) = laundryRows[pos];
-    final def = laundryRounds[r];
-    if (s == def.fill) return _fill(r);
-    // ย้อนเวลาเริ่มขั้นหลังปิดน้ำ ให้ขั้นที่เลือกเริ่มนับตอนนี้เต็มเวลา
-    final k = def.wash.indexOf(s);
-    final before = def.wash.take(k).fold(0, (a, x) => a + x.minutes);
-    round = r;
-    washAt = DateTime.now().subtract(Duration(minutes: before));
-    fillAt = washAt;
-    await _save();
-    await NotificationService.cancelLaundry();
-    await NotificationService.laundryVolume(true);
-    await NotificationService.scheduleLaundryWash(r, laundryWashEnds(r, washAt!), now: DateTime.now());
-  });
-
   static Future<void> reset() => _serial(() async {
-    round = 0;
-    fillAt = null;
-    washAt = null;
+    pos = -1;
+    at = null;
     await _save();
     await NotificationService.cancelLaundry();
     await NotificationService.laundryVolume(false);
   });
 
-  // ตั้งแจ้งเตือนที่ยังไม่ถึงเวลาของรอบที่ค้างอยู่ใหม่ (หลังล้างแจ้งเตือนทั้งหมด/เปิดแอพ)
+  // ตั้งแจ้งเตือนที่ยังไม่ถึงเวลาของขั้นที่ค้างอยู่ใหม่ (หลังล้างแจ้งเตือนทั้งหมด/เปิดแอพ)
   static Future<void> resync() => _serial(() async {
     final now = DateTime.now();
-    switch (status(now).phase) {
-      case LaundryPhase.filling || LaundryPhase.waitWaterOff:
-        final fill = laundryRounds[round].fill;
-        await NotificationService.scheduleLaundryFill(round, fillAt!.add(Duration(minutes: fill.minutes)), now: now);
-      case LaundryPhase.soak || LaundryPhase.spin || LaundryPhase.drain:
-        await NotificationService.scheduleLaundryWash(round, laundryWashEnds(round, washAt!), now: now);
-      case LaundryPhase.betweenRounds:
-        break;
-      case LaundryPhase.idle || LaundryPhase.done:
-        await NotificationService.laundryVolume(false); // ซักเสร็จแล้ว → คืนเสียงปลุกเดิม
-        return;
+    final st = status(now);
+    if (st.phase == LaundryPhase.idle || st.phase == LaundryPhase.done) {
+      await NotificationService.laundryVolume(false); // ซักเสร็จแล้ว → คืนเสียงปลุกเดิม
+      return;
     }
+    await _schedule(now);
   });
 }
