@@ -17,7 +17,8 @@ class NotificationService {
   static void Function()? onPlanTap;
   static void Function()? onLastYearTap;
   static void Function()? onLaundryTap;
-  static void Function()? onLaundryWaterOff; // กด "ปิดน้ำแล้ว" / "เริ่ม…" ในแจ้งเตือน
+  static void Function()? onLaundryWaterOff; // กด "ปิดน้ำแล้ว" ในแจ้งเตือน (แค่หยุดเตือน ไม่เริ่มขั้นต่อไป)
+  static void Function()? onLaundryNextStep; // กด "เริ่ม…" ในแจ้งเตือน
   static void Function()? onLaundryNextRound; // กด "เริ่มรอบ 2" ในแจ้งเตือน
   static const planReminderHour = 7; // เตือนวางแผนทุกวัน 07:00
 
@@ -27,8 +28,12 @@ class NotificationService {
     await _plugin.initialize(
       const InitializationSettings(android: android),
       onDidReceiveNotificationResponse: (r) {
-        if (r.actionId == _waterOffAction || r.actionId == _nextStepAction) {
+        if (r.actionId == _waterOffAction) {
           onLaundryWaterOff?.call();
+          return;
+        }
+        if (r.actionId == _nextStepAction) {
+          onLaundryNextStep?.call();
           return;
         }
         if (r.actionId == _nextRoundAction) {
@@ -62,13 +67,14 @@ class NotificationService {
     _ready = true;
   }
 
-  // payload ของแจ้งเตือนที่เปิดแอพขึ้นมาตอนปิดอยู่ ('weekly' | 'plan' | 'lastyear' | 'laundry' | 'laundry_water_off' | 'laundry_next_round' | null)
+  // payload ของแจ้งเตือนที่เปิดแอพขึ้นมาตอนปิดอยู่ ('weekly' | 'plan' | 'lastyear' | 'laundry' | 'laundry_water_off' | 'laundry_next_step' | 'laundry_next_round' | null)
   static Future<String?> launchPayload() async {
     final d = await _plugin.getNotificationAppLaunchDetails();
     if (d?.didNotificationLaunchApp != true) return null;
     final r = d!.notificationResponse;
     return switch (r?.actionId) {
-      _waterOffAction || _nextStepAction => 'laundry_water_off',
+      _waterOffAction => 'laundry_water_off',
+      _nextStepAction => 'laundry_next_step',
       _nextRoundAction => 'laundry_next_round',
       _ => r?.payload,
     };

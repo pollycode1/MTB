@@ -36,6 +36,18 @@ void main() {
     expect(laundryEndText(6).$1, contains('เสร็จ'));
   });
 
+  test('laundry: pressing water-off stops the fill but waits for the user to start the next step', () {
+    final t0 = DateTime(2026, 11, 21, 8, 0);
+    LaundryStatus st(int nowMin) => laundryStatus(0, t0, t0.add(Duration(minutes: nowMin)), waterOff: true);
+    expect(st(2).phase, LaundryPhase.waitNext); // กดก่อนครบ = หยุดนับ ไม่เริ่มแช่เอง
+    expect(st(2).endsAt, isNull);
+    expect(st(2).next!.label, 'แช่ผ้า');
+    expect(st(60).phase, LaundryPhase.waitNext); // ไม่เริ่มเองแม้รอนาน
+    expect(st(5 + 180).phase, LaundryPhase.idle);
+    // waterOff ใช้กับขั้นปล่อยน้ำเข้าเท่านั้น
+    expect(laundryStatus(1, t0, t0.add(const Duration(minutes: 3)), waterOff: true).phase, LaundryPhase.soak);
+  });
+
   test('next laundry day', () {
     const sat = DateTime.saturday;
     expect(nextLaundryDay(DateTime(2026, 11, 15, 12), sat, 8), DateTime(2026, 11, 21, 8)); // อาทิตย์ → เสาร์หน้า
