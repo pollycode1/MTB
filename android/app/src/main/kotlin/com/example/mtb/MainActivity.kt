@@ -20,16 +20,7 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var pendingVoice: MethodChannel.Result? = null
 
-    // บันทึกแอพเด้งลง Download/MTB/mtb-crash.txt (และในโฟลเดอร์แอพ) เพื่อส่งให้ดูได้โดยไม่ต้องต่อคอม
     override fun onCreate(savedInstanceState: Bundle?) {
-        // ครั้งก่อนปิดไปเอง → เปิดหน้ารายงาน (คนละ process) ให้คัดลอกส่งได้
-        try {
-            CrashReportActivity.pending(this)?.let {
-                startActivity(Intent(this, CrashReportActivity::class.java)
-                    .putExtra(CrashReportActivity.EXTRA_TEXT, it)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
-        } catch (_: Throwable) {}
         super.onCreate(savedInstanceState)
         showOverLockIfAlarm(intent)
     }
