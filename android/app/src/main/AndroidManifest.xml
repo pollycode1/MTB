@@ -57,14 +57,6 @@
             android:exported="false"
             android:permission="android.permission.BIND_REMOTEVIEWS" />
 
-        <!-- หน้ารายงานแอพปิดเอง (process แยก จะได้ไม่ตายตามแอพหลัก) -->
-        <activity
-            android:name=".CrashReportActivity"
-            android:process=":report"
-            android:taskAffinity="com.example.mtb.report"
-            android:label="MTB รายงาน"
-            android:exported="false" />
-
         <!-- แชร์ข้อความจากแอพอื่น → กล่องรับ (ไม่มีหน้าจอ แสดงแค่ Toast) -->
         <activity
             android:name=".ShareToInboxActivity"
