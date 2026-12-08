@@ -1,8 +1,9 @@
 part of 'home_screen.dart';
 
-// แผนเช้า: วันละครั้งตอนเปิดแอพ เลือกงานโฟกัส + กบของวัน (เก็บใน plannedFor / isFrog)
+// แผนเช้า: วันละครั้งตอนเปิดแอพ แสดงงานค้างทั้งหมด ติดแท็ก "สำคัญเร่งด่วน" + กบของวัน (tags / plannedFor / isFrog)
 // งานที่ถูกเลื่อนครบ kStuckAt ครั้ง ต้องตัดสินใจก่อนเริ่มวัน: ทำวันนี้ / แตกย่อย / ลบ
 const kStuckAt = 3;
+const kUrgentTag = 'สำคัญเร่งด่วน'; // แท็กที่ติดจากแผนเช้า งานที่ติดแท็กนี้ขึ้นบนสุดของรายการงาน
 
 extension _MorningPlan on _HomeScreenState {
   String _dayKey(DateTime d) => '${d.year}-${d.month}-${d.day}';
@@ -149,10 +150,15 @@ extension _MorningPlan on _HomeScreenState {
     _openMorningPlan();
   }
 
+  // แผนเช้า: แสดงงานค้างทั้งหมด (ไม่ต้องเลือกงาน) · กดติดแท็ก "สำคัญเร่งด่วน" ให้งานที่ต้องทำก่อน
   void _openMorningPlan() {
     final items = _rankForFocus(_pendingIdx).map((i) => _tasks[i]).toList();
-    final planned = items.where(_isPlannedToday).toList();
-    final picked = <TaskItem>{...(planned.isNotEmpty ? planned : items.take(5))};
+    // งานที่ติดแท็กอยู่แล้วขึ้นก่อน (ลำดับคงที่ตอนเปิด ไม่กระโดดตอนกดแท็ก)
+    items.sort((a, b) {
+      final ua = a.tags.contains(kUrgentTag), ub = b.tags.contains(kUrgentTag);
+      return ua == ub ? 0 : (ua ? -1 : 1);
+    });
+    final urgent = <TaskItem>{...items.where((t) => t.tags.contains(kUrgentTag))};
     TaskItem? frog;
     for (final t in items) {
       if (t.isFrog) frog = t;
@@ -170,7 +176,7 @@ extension _MorningPlan on _HomeScreenState {
         final r = await AiService.askJson(
           system: aiSystem,
           prompt: '${todayLine()}\nงานค้างทั้งหมด (JSON):\n${jsonEncode(items.map(taskForAi).toList())}\n\n'
-              'เลือกงานที่ควรทำวันนี้ไม่เกิน 5 งาน (วันงานเยอะให้เลือกน้อยลง) ให้น้ำหนักกับงานเกินกำหนด ใกล้กำหนด และงานที่ถูกเลื่อนบ่อย '
+              'เลือกงานที่ "สำคัญเร่งด่วน" ควรทำวันนี้ไม่เกิน 5 งาน (วันงานเยอะให้เลือกน้อยลง) ให้น้ำหนักกับงานเกินกำหนด ใกล้กำหนด และงานที่ถูกเลื่อนบ่อย '
               'เลือก 1 งานเป็น "กบ" คืองานสำคัญที่น่าจะผัดมากที่สุด ให้ทำเป็นอย่างแรก '
               'แต่ละงานให้เหตุผลสั้นๆ 1 ประโยค และขั้นแรกที่เริ่มได้ใน 5 นาที',
           schema: {
@@ -190,26 +196,22 @@ extension _MorningPlan on _HomeScreenState {
         );
         final byId = {for (final t in items) t.id: t};
         setS(() {
-          picked..clear()..addAll(stuck); // งานที่ติดยังต้องตัดสินใจเหมือนเดิม
           aiNotes.clear(); aiSteps.clear();
           for (final p in (r['picks'] as List).cast<Map<String, dynamic>>()) {
             final t = byId[(p['id'] as num).toInt()];
-            if (t == null) continue;
-            picked.add(t);
+            if (t == null || decided[t] == 'drop') continue;
+            urgent.add(t); // AI แค่เพิ่มแท็กให้ ไม่ถอดแท็กที่ติดไว้เอง
             aiNotes[t] = '${p['reason']}  ·  เริ่ม: ${p['firstStep']}';
             aiSteps[t] = p['firstStep'] as String;
           }
           final f = byId[(r['frogId'] as num?)?.toInt()];
-          if (f != null && picked.contains(f)) frog = f;
+          if (f != null && decided[f] != 'drop') frog = f;
         });
       } on AiException catch (e) {
         setS(() => aiError = e.message);
       } finally {
         setS(() => aiBusy = false);
       }
-    }
-    for (final t in stuck) {
-      picked.add(t); // ค่าเริ่มต้นของงานที่ติด: ยังไม่ตัดสินใจ แต่ติ๊กไว้ให้เห็น
     }
 
     Widget chip(String label, VoidCallback onTap, {bool danger = false}) => GestureDetector(
@@ -226,13 +228,32 @@ extension _MorningPlan on _HomeScreenState {
       ),
     );
 
+    Widget urgentTag(TaskItem t, StateSetter setS) {
+      final on = urgent.contains(t);
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: decided[t] == 'drop' ? null : () => setS(() { if (!urgent.remove(t)) urgent.add(t); }),
+        child: Container(
+          margin: const EdgeInsets.only(left: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+          decoration: BoxDecoration(
+            color: on ? _cRed.withValues(alpha: .16) : Colors.transparent,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: on ? _cRed.withValues(alpha: .6) : _cText.withValues(alpha: .18)),
+          ),
+          child: Text(on ? '🔥 สำคัญเร่งด่วน' : '+ สำคัญเร่งด่วน',
+            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: on ? _cRed : _cText.withValues(alpha: .4))),
+        ),
+      );
+    }
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(builder: (ctx, setS) {
         final ready = stuck.every(decided.containsKey);
-        final count = picked.where((t) => decided[t] != 'drop').length;
+        final count = urgent.where((t) => decided[t] != 'drop').length;
         return Container(
           constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * .85),
           padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
@@ -243,9 +264,9 @@ extension _MorningPlan on _HomeScreenState {
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             Center(child: Container(width: 40, height: 4, decoration: BoxDecoration(color: _cText.withValues(alpha: .18), borderRadius: BorderRadius.circular(999)))),
             const SizedBox(height: 16),
-            const Text('วางแผนวันนี้', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: _cText)),
+            Text('วางแผนวันนี้ · งานทั้งหมด ${items.length} งาน', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: _cText)),
             const SizedBox(height: 4),
-            Text('ติ๊กงานที่จะทำวันนี้ · กด 🐸 เลือกงานที่ไม่อยากทำที่สุด ทำเป็นอย่างแรก',
+            Text('กด "สำคัญเร่งด่วน" ให้งานที่ต้องทำก่อน · กด 🐸 เลือกงานที่ไม่อยากทำที่สุด ทำเป็นอย่างแรก',
               style: TextStyle(fontSize: 11.5, color: _cText.withValues(alpha: .5))),
             const SizedBox(height: 10),
             GestureDetector(
@@ -263,7 +284,7 @@ extension _MorningPlan on _HomeScreenState {
                   else
                     const Text('✨', style: TextStyle(fontSize: 13)),
                   const SizedBox(width: 6),
-                  Text(aiBusy ? 'AI กำลังคิด…' : 'ให้ AI ช่วยเลือก',
+                  Text(aiBusy ? 'AI กำลังคิด…' : 'ให้ AI ช่วยติดแท็ก',
                     style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: _cText)),
                 ]),
               ),
@@ -278,24 +299,13 @@ extension _MorningPlan on _HomeScreenState {
                   padding: const EdgeInsets.only(bottom: 10),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Row(children: [
-                      Expanded(child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => setS(() {
-                          if (!picked.remove(t)) picked.add(t);
-                          if (frog == t && !picked.contains(t)) frog = null;
-                        }),
-                        child: Row(children: [
-                          Icon(picked.contains(t) ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
-                            size: 22, color: picked.contains(t) ? _cGreen : _cText.withValues(alpha: .4)),
-                          const SizedBox(width: 10),
-                          Expanded(child: Text(t.title, maxLines: 2, overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 14, color: _cText,
-                              decoration: decided[t] == 'drop' ? TextDecoration.lineThrough : null))),
-                        ]),
-                      )),
+                      Expanded(child: Text(t.title, maxLines: 2, overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 14, color: _cText,
+                          decoration: decided[t] == 'drop' ? TextDecoration.lineThrough : null))),
+                      urgentTag(t, setS),
                       GestureDetector(
                         behavior: HitTestBehavior.opaque,
-                        onTap: () => setS(() { picked.add(t); frog = frog == t ? null : t; }),
+                        onTap: decided[t] == 'drop' ? null : () => setS(() => frog = frog == t ? null : t),
                         child: Padding(
                           padding: const EdgeInsets.all(8),
                           child: Opacity(opacity: frog == t ? 1 : .25, child: const Text('🐸', style: TextStyle(fontSize: 18))),
@@ -304,33 +314,30 @@ extension _MorningPlan on _HomeScreenState {
                     ]),
                     if (aiNotes[t] != null)
                       Padding(
-                        padding: const EdgeInsets.only(left: 32, right: 8, bottom: 2),
+                        padding: const EdgeInsets.only(right: 8, bottom: 2),
                         child: Text('✨ ${aiNotes[t]}', style: TextStyle(fontSize: 11.5, height: 1.35, color: _cText.withValues(alpha: .55))),
                       ),
                     if (stuck.contains(t))
-                      Padding(
-                        padding: const EdgeInsets.only(left: 32),
-                        child: decided.containsKey(t)
-                          ? Text(const {'do': 'ตัดสินใจแล้ว: ทำวันนี้', 'split': 'ตัดสินใจแล้ว: แตกย่อย', 'drop': 'ตัดสินใจแล้ว: ลบ'}[decided[t]]!,
-                              style: TextStyle(fontSize: 11.5, color: _cText.withValues(alpha: .5)))
-                          : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                              Text('เลื่อนมา ${t.postponeCount} ครั้งแล้ว — ต้องตัดสินใจ',
-                                style: const TextStyle(fontSize: 11.5, color: _cRed, fontWeight: FontWeight.w600)),
-                              Row(children: [
-                                chip('ทำวันนี้', () => setS(() { decided[t] = 'do'; picked.add(t); })),
-                                chip('แตกย่อย', () {
-                                  setS(() { decided[t] = 'split'; picked.add(t); });
-                                  final idx = _tasks.indexOf(t);
-                                  Navigator.push(context, MaterialPageRoute(builder: (_) => TaskDetailScreen(allTasks: _tasks, 
-                                    task: t, taskIndex: idx,
-                                    onDelete: () { NotificationService.cancel(t.id); _set(() => _tasks.remove(t)); _saveTasks(); _updateWidget(); },
-                                    onChanged: () { _saveTasks(); _set(() {}); },
-                                  )));
-                                }),
-                                chip('ลบ', () => setS(() { decided[t] = 'drop'; picked.remove(t); if (frog == t) frog = null; }), danger: true),
-                              ]),
+                      decided.containsKey(t)
+                        ? Text(const {'do': 'ตัดสินใจแล้ว: ทำวันนี้', 'split': 'ตัดสินใจแล้ว: แตกย่อย', 'drop': 'ตัดสินใจแล้ว: ลบ'}[decided[t]]!,
+                            style: TextStyle(fontSize: 11.5, color: _cText.withValues(alpha: .5)))
+                        : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text('เลื่อนมา ${t.postponeCount} ครั้งแล้ว — ต้องตัดสินใจ',
+                              style: const TextStyle(fontSize: 11.5, color: _cRed, fontWeight: FontWeight.w600)),
+                            Row(children: [
+                              chip('ทำวันนี้', () => setS(() => decided[t] = 'do')),
+                              chip('แตกย่อย', () {
+                                setS(() => decided[t] = 'split');
+                                final idx = _tasks.indexOf(t);
+                                Navigator.push(context, MaterialPageRoute(builder: (_) => TaskDetailScreen(allTasks: _tasks,
+                                  task: t, taskIndex: idx,
+                                  onDelete: () { NotificationService.cancel(t.id); _set(() => _tasks.remove(t)); _saveTasks(); _updateWidget(); },
+                                  onChanged: () { _saveTasks(); _set(() {}); },
+                                )));
+                              }),
+                              chip('ลบ', () => setS(() { decided[t] = 'drop'; urgent.remove(t); if (frog == t) frog = null; }), danger: true),
                             ]),
-                      ),
+                          ]),
                   ]),
                 ),
             ])),
@@ -342,12 +349,25 @@ extension _MorningPlan on _HomeScreenState {
                 _set(() {
                   for (final t in items) {
                     // เคยวางแผนไว้วันก่อนแล้วยังไม่เสร็จ = ถูกเลื่อน 1 ครั้ง
-                    if (t.plannedFor != null && t.plannedFor!.isBefore(day)) t.postponeCount++;
+                    final carried = t.plannedFor != null && t.plannedFor!.isBefore(day);
+                    if (carried) t.postponeCount++;
                     if (decided[t] == 'do' || decided[t] == 'split') t.postponeCount = 0;
-                    t.plannedFor = picked.contains(t) ? day : null;
+                    final doToday = urgent.contains(t) || decided[t] == 'do' || decided[t] == 'split' || frog == t;
+                    if (urgent.contains(t)) {
+                      if (!t.tags.contains(kUrgentTag)) t.tags.add(kUrgentTag);
+                    } else {
+                      t.tags.remove(kUrgentTag);
+                    }
+                    // งานสำคัญเร่งด่วน/กบ/ตัดสินใจทำ = ทำวันนี้ · งานค้างจากวันก่อนที่ไม่ได้ติดแท็ก ถอดออกจากแผน
+                    if (doToday) {
+                      t.plannedFor = day;
+                    } else if (carried) {
+                      t.plannedFor = null;
+                    }
                     t.isFrog = frog == t;
                     if (aiSteps[t] != null && (t.nextAction ?? '').isEmpty) t.nextAction = aiSteps[t];
                   }
+                  if (urgent.isNotEmpty) Tags.add(kUrgentTag);
                   for (final t in items.where((t) => decided[t] == 'drop')) {
                     NotificationService.cancel(t.id);
                     _tasks.remove(t);
@@ -363,7 +383,7 @@ extension _MorningPlan on _HomeScreenState {
                 child: Container(
                   width: double.infinity, height: 48,
                   decoration: BoxDecoration(color: _cSurf, borderRadius: BorderRadius.circular(14), border: Border.all(color: _cText.withValues(alpha: .25))),
-                  child: Center(child: Text(ready ? 'เริ่มวัน · $count งาน' : 'ตัดสินใจงานที่เลื่อนก่อน',
+                  child: Center(child: Text(ready ? 'เริ่มวัน · สำคัญเร่งด่วน $count งาน' : 'ตัดสินใจงานที่เลื่อนก่อน',
                     style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: _cText))),
                 ),
               ),

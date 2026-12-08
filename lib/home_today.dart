@@ -131,9 +131,11 @@ extension _TodayTab on _HomeScreenState {
       pending = pending.where((i) => _tasks[i].tags.contains(_tagFilter)).toList();
       done    = done.where((i) => _tasks[i].tags.contains(_tagFilter)).toList();
     }
-    // งานใหม่ล่าสุดอยู่บนสุด (เวลาสร้างเท่ากัน = อันที่อยู่ท้ายลิสต์ใหม่กว่า) · แท็บ "วันนี้" ปักกบไว้บนสุด
+    // งานใหม่ล่าสุดอยู่บนสุด (เวลาสร้างเท่ากัน = อันที่อยู่ท้ายลิสต์ใหม่กว่า) · แท็บ "วันนี้" ปักกบไว้บนสุด แล้วตามด้วยงานสำคัญเร่งด่วน
     pending.sort((a, b) {
       if (_period == 'today' && _tasks[a].isFrog != _tasks[b].isFrog) return _tasks[a].isFrog ? -1 : 1;
+      final ua = _tasks[a].tags.contains(kUrgentTag), ub = _tasks[b].tags.contains(kUrgentTag);
+      if (ua != ub) return ua ? -1 : 1; // งานสำคัญเร่งด่วน (ติดจากแผนเช้า) อยู่บนสุดทุกช่วงเวลา
       final c = _tasks[b].createdAt.compareTo(_tasks[a].createdAt);
       return c != 0 ? c : b.compareTo(a);
     });
@@ -332,8 +334,11 @@ extension _TodayTab on _HomeScreenState {
                   ],
                   if (t.tags.isNotEmpty) ...[
                     const SizedBox(height: 4),
-                    Text(t.tags.map((x) => '#$x').join('  '), style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600,
-                      color: _cGoldDark.withValues(alpha: done ? .5 : 1))),
+                    Text.rich(TextSpan(children: [
+                      for (final x in t.tags)
+                        TextSpan(text: x == kUrgentTag ? '🔥$x  ' : '#$x  ', style: TextStyle(
+                          color: (x == kUrgentTag ? _cRed : _cGoldDark).withValues(alpha: done ? .5 : 1))),
+                    ]), style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
                   ],
                   if (t.meta.isNotEmpty) ...[
                     const SizedBox(height: 4),
